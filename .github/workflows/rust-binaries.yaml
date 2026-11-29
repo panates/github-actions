@@ -1,0 +1,219 @@
+name: Rust Binaries
+
+# Builds a Rust workspace's binaries for each target and attaches them to **the GitHub Release the
+# release job just created** - after it, never before: a binary reads its version from the
+# `Cargo.toml` rman bumped (`env!("CARGO_PKG_VERSION")`), so it has to be built from the release
+# commit, and five targets need five runners, which one release job cannot be.
+#
+# **Which release**: the `v*` tag on the tip of the branch being built - where `rman version --push`
+# leaves the release commit. No such tag, or no GitHub Release for it, means this run released
+# nothing, and the workflow ends green having built nothing. `tag` overrides it.
+#
+# **Native builds, no cross-compiling tool**: each target builds on a runner of its own kind - musl
+# on Ubuntu (x86_64 and arm64 runners, with `musl-tools`), both macOS targets on macOS (Xcode
+# carries the x86_64 SDK), MSVC on Windows. `targets` replaces the table, e.g. for a private
+# repository without arm64 runners.
+#
+# Asked for by panates/postgrejs: a `gateway/` Cargo workspace with two binaries, released in
+# lockstep with its npm packages by rman (`rman:cargo`).
+#
+# Usage:
+#
+#   jobs:
+#     release:
+#       uses: panates/github-actions/.github/workflows/node-release.yaml@v3
+#       ...
+#     binaries:
+#       needs: release
+#       if: needs.release.outputs.released == 'true'
+#       uses: panates/github-actions/.github/workflows/rust-binaries.yaml@v3
+#       permissions:
+#         contents: write
+#       with:
+#         workspace: gateway
+#         binaries: postgrejs-gateway postgrejs-agent
+#
+# Each binary of each target is one archive, `<binary>-<tag>-<target>.tar.gz` (`.zip` with an
+# `.exe` on Windows), and one `SHA256SUMS` lists them all.
+
+on:
+  workflow_call:
+    inputs:
+      workspace:
+        description: "The Cargo workspace's directory, relative to the repository root"
+        type: string
+        default: "."
+      binaries:
+        description: "The binaries to build and attach, separated by spaces or new lines - `[[bin]]` names, as `cargo build --bin` takes them"
+        type: string
+        required: true
+      targets:
+        description: 'JSON array of {"target","os"} - the Rust target triple and the runner it builds on. Empty: the five below'
+        type: string
+        default: ""
+      tag:
+        description: "The release to build and attach to. Empty: the `v*` tag on the tip of the branch being built"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  # ***********************************
+  # Job: which release, if any
+  # ***********************************
+  release:
+    name: "Find the release"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.find.outputs.tag }}
+      targets: ${{ steps.find.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: "Find the release tag and its GitHub Release"
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          set -uo pipefail
+          if [ -z "$TARGETS" ]; then
+            TARGETS='[
+              {"target":"x86_64-unknown-linux-musl","os":"ubuntu-latest"},
+              {"target":"aarch64-unknown-linux-musl","os":"ubuntu-24.04-arm"},
+              {"target":"x86_64-apple-darwin","os":"macos-latest"},
+              {"target":"aarch64-apple-darwin","os":"macos-latest"},
+              {"target":"x86_64-pc-windows-msvc","os":"windows-latest"}
+            ]'
+          fi
+          # Written whatever happens below: the build job's matrix reads it, and an empty value would
+          # not parse even on a run that builds nothing.
+          echo "targets=$(printf '%s' "$TARGETS" | jq -c .)" >> "$GITHUB_OUTPUT"
+          tag="$TAG"
+          if [ -z "$tag" ]; then
+            tag=$(git tag --points-at HEAD --list 'v*' | sort -V | tail -1)
+          fi
+          if [ -z "$tag" ]; then
+            echo "No v* tag on $(git rev-parse --short HEAD) - nothing was released, nothing to build."
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            echo "::warning::$tag has no GitHub Release, so there is nothing to attach binaries to."
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Building $tag for: $(printf '%s' "$TARGETS" | jq -r 'map(.target) | join(", ")')"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  # ***********************************
+  # Job: one target
+  # ***********************************
+  build:
+    name: "Build ${{ matrix.target }}"
+    needs: release
+    if: needs.release.outputs.tag != ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.release.outputs.targets) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.workspace }}
+    # One known place for the build, rather than asking `cargo metadata` - whose answer is a Windows
+    # path on the Windows runner, which bash does not read as one.
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      - name: "musl toolchain"
+        if: contains(matrix.target, '-linux-musl')
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+
+      # rustup is on every hosted runner. The toolchain is the workspace's own `rust-toolchain.toml`
+      # when it has one, stable otherwise.
+      - name: "Rust target"
+        run: |
+          if [ ! -f rust-toolchain.toml ] && [ ! -f rust-toolchain ]; then rustup default stable; fi
+          rustup target add "${{ matrix.target }}"
+
+      - name: "Build"
+        env:
+          BINARIES: ${{ inputs.binaries }}
+        run: |
+          set -euo pipefail
+          args=()
+          for bin in $BINARIES; do args+=(--bin "$bin"); done
+          cargo build --release --locked --target "${{ matrix.target }}" "${args[@]}"
+
+      - name: "Package"
+        env:
+          BINARIES: ${{ inputs.binaries }}
+          TAG: ${{ needs.release.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          unix() { if command -v cygpath >/dev/null; then cygpath -u "$1"; else printf '%s' "$1"; fi; }
+          out="$(unix "$GITHUB_WORKSPACE")/.rust-binaries"
+          dir="$(unix "$CARGO_TARGET_DIR")/$TARGET/release"
+          mkdir -p "$out"
+          for bin in $BINARIES; do
+            if [[ "$TARGET" == *windows* ]]; then
+              (cd "$dir" && 7z a -tzip "$out/$bin-$TAG-$TARGET.zip" "$bin.exe" >/dev/null)
+            else
+              tar -C "$dir" -czf "$out/$bin-$TAG-$TARGET.tar.gz" "$bin"
+            fi
+          done
+          ls -l "$out"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-binaries-${{ matrix.target }}
+          path: .rust-binaries/*
+          if-no-files-found: error
+
+  # ***********************************
+  # Job: attach to the release
+  # ***********************************
+  attach:
+    name: "Attach to ${{ needs.release.outputs.tag }}"
+    needs: [release, build]
+    if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: rust-binaries-*
+          path: dist
+          merge-multiple: true
+
+      # `--clobber`, so a re-run after a partial failure replaces what the first attempt left.
+      - name: "Upload the archives and SHA256SUMS"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" --clobber --repo "$REPO" -- *

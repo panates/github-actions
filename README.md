@@ -28,6 +28,11 @@ configured registry).
   [coverage-publish.yaml](./docs/coverage-publish.md)
 
 
+- Rust Binaries Workflow
+
+  [rust-binaries.yaml](./docs/rust-binaries.md)
+
+
 - Sonar Analysis Workflow
   
   [sonar.yaml](./docs/sonar.md)
