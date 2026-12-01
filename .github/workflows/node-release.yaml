@@ -110,6 +110,9 @@ on:
       GIT_APP_PRIVATE_KEY:
         description: "Private key of the GitHub App named by 'git-app-client-id'"
         required: false
+      PANATES_NPM_TOKEN:
+        description: "Token for the company registry https://npm.panates.dev/, where the @panates-prv scope lives. Pass the panates org secret of the same name. It reaches the dependency install and the publish as the PANATES_NPM_TOKEN environment variable, which the repository's committed .npmrc names. The publish also gets its own auth line, because rman publishes from a package's build directory, where npm does not read the root .npmrc. Omit it when nothing in the repository installs from or publishes to npm.panates.dev"
+        required: false
 
 permissions:
   id-token: write # npm Trusted Publishing (OIDC) - also needed on the CALLER workflow's own job
@@ -154,6 +157,12 @@ jobs:
       - name: "Setup Environment"
         id: setup
         uses: panates/gh-setup-node@v2
+        env:
+          # For the install inside the action: the repository's committed .npmrc reads
+          # `//npm.panates.dev/:_authToken=${PANATES_NPM_TOKEN}`, and a composite action's steps
+          # inherit the env of the step that calls it. Empty when the caller passes no such secret;
+          # npm and pnpm then expand the reference to nothing rather than failing.
+          PANATES_NPM_TOKEN: ${{ secrets.PANATES_NPM_TOKEN }}
         with:
           token: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
           # **The branch's tip, not the commit that triggered the run** - which is what lets "Re-run
@@ -178,6 +187,33 @@ jobs:
           cache: ${{ inputs.cache }}
           # Empty without an App, which leaves the checkout on the job's own GITHUB_TOKEN.
           git-token: ${{ steps.git-token.outputs.token }}
+
+      # **The repository's root .npmrc is not read where rman publishes.** rman runs `npm publish`
+      # (or pnpm's) with the package's build directory as its cwd - `publishConfig.directory`, e.g.
+      # `dist` - and that directory holds a package.json of its own, so npm takes it as the project
+      # and reads `dist/.npmrc`, not the root one. Measured with npm 11: the root's
+      # `@panates-prv:registry` line was seen from the root and not from `dist`. The user config
+      # setup-node created (`NPM_CONFIG_USERCONFIG`, recorded by gh-setup-node as NPMRC_FILE) is
+      # read from every directory, so the auth line goes there too.
+      #
+      # **The reference, never the value**: the file holds `${PANATES_NPM_TOKEN}` and npm expands
+      # it from the environment of the step that runs npm, which is why "Sync the lockfile" and
+      # "Publish" set it as well. The registry the publish goes to is still each package's own
+      # `publishConfig.registry`; this only lets npm authenticate there, and also lets rman's
+      # "is this version out yet" lookup see a private package rather than read it as missing.
+      - name: "Authenticate npm.panates.dev for publishing"
+        env:
+          PANATES_NPM_TOKEN: ${{ secrets.PANATES_NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PANATES_NPM_TOKEN" ]; then
+            echo "No PANATES_NPM_TOKEN - nothing to configure."
+            exit 0
+          fi
+          npmrc="${NPMRC_FILE:-${NPM_CONFIG_USERCONFIG:-$HOME/.npmrc}}"
+          # shellcheck disable=SC2016 # the literal reference is the point - npm expands it
+          printf '%s\n' '//npm.panates.dev/:_authToken=${PANATES_NPM_TOKEN}' >> "$npmrc"
+          echo "npm.panates.dev auth line added to $npmrc."
 
       - name: "Configure git identity"
         working-directory: ${{ inputs.workspace }}
@@ -277,6 +313,8 @@ jobs:
         working-directory: ${{ inputs.workspace }}
         env:
           PACKAGE_MANAGER: ${{ steps.setup.outputs.package-manager }}
+          # The lockfile refresh resolves dependencies, @panates-prv ones included.
+          PANATES_NPM_TOKEN: ${{ secrets.PANATES_NPM_TOKEN }}
         run: |
           set -euo pipefail
           if [ "$PACKAGE_MANAGER" = pnpm ]; then
@@ -337,6 +375,8 @@ jobs:
           # Empty when the repository passes no PERSONAL_ACCESS_TOKEN, which is the common case and
           # costs nothing: a Dockerfile that never names the build-arg never sees it.
           GITHUB_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          # Expanded by npm from the auth line "Authenticate npm.panates.dev for publishing" wrote.
+          PANATES_NPM_TOKEN: ${{ secrets.PANATES_NPM_TOKEN }}
         run: |
           # No --target here - each package's own .rmanrc "publish.target" is the single source of
           # truth for whether it goes to npm, docker, both, or neither. Which registry each npm
