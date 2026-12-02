@@ -49,8 +49,9 @@ jobs:
       PERSONAL_ACCESS_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
       # Omit NPM_TOKEN once the package is registered as a Trusted Publisher - see below.
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-      # Only when the repository installs or publishes @panates-prv packages - see below.
-      PANATES_NPM_TOKEN: ${{ secrets.PANATES_NPM_TOKEN }}
+      # Only for registries other than npmjs.org and GitHub Packages - see below.
+      NPM_AUTH: |
+        npm.example.com=${{ secrets.EXAMPLE_NPM_TOKEN }}
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_PASS: ${{ secrets.DOCKERHUB_PASS }}
 ```
@@ -110,35 +111,40 @@ Trusted Publishing doesn't apply there.
 
 ---
 
-## 🏢 The company registry (`npm.panates.dev`)
+## 🔑 Other registries (`NPM_AUTH`)
 
-The private `@panates-prv` scope lives on `https://npm.panates.dev/`. Only that scope is routed
-there; the global registry stays npmjs.org. A repository that installs or publishes such a package
-needs three things:
+A private registry of your own, or several, goes in the `NPM_AUTH` secret, one `registry=token`
+per line. The registry is its address, with or without `https://`, with its path if it has one. The
+caller composes it from its own secrets:
 
-1. A committed root `.npmrc`:
+```yaml
+    secrets:
+      NPM_AUTH: |
+        npm.example.com=${{ secrets.EXAMPLE_NPM_TOKEN }}
+        nexus.example.com/repository/npm/=${{ secrets.NEXUS_TOKEN }}
+```
+
+**One secret, because a reusable workflow cannot take a list of them** - it receives only the
+secrets it names in advance. The workflow hands it to `gh-setup-node`'s `npm-auth`, which writes an
+`_authToken` line per registry into the npm user config. npm and pnpm read that file from every
+directory, so the install, rman's registry lookups in "Version" (which versions does each package
+already have) and the publish from a package's build directory all authenticate, with no step of
+their own. A line whose token is empty (an unset secret) is skipped with a warning.
+
+The repository itself needs:
+
+1. **The scope line in its committed `.npmrc`, and no auth line:**
 
    ```ini
-   @panates-prv:registry=https://npm.panates.dev/
-   //npm.panates.dev/:_authToken=${PANATES_NPM_TOKEN}
+   @acme:registry=https://npm.example.com/
    ```
 
-2. `publishConfig.registry: "https://npm.panates.dev/"` in each package it publishes there.
-3. `PANATES_NPM_TOKEN: ${{ secrets.PANATES_NPM_TOKEN }}` under `secrets:` in the caller - the
-   `panates` org secret of that name, visible to all repositories. Nothing else: there is no login
-   step, and no input to set.
+   A committed `//npm.example.com/:_authToken=${TOKEN}` outranks the user config, so npm sends it
+   instead - and with the variable unset, it sends the literal `${TOKEN}`. Developers put their token
+   in `~/.npmrc` instead.
+2. `publishConfig.registry` in each package it publishes there.
 
-The workflow puts the secret into the environment of the install, the version step, the lockfile
-sync and the publish as `PANATES_NPM_TOKEN`, which is what the `.npmrc` line expands. The version
-step needs it because rman asks the registry which versions each package already has; a package not
-published there yet answers 404, which rman reads as its first release. For the publish it also appends the
-same line - the reference, never the value - to the npm user config setup-node created: rman runs
-`npm publish` from a package's build directory (`publishConfig.directory`, e.g. `dist`), which has
-a `package.json` of its own, so npm reads `dist/.npmrc` there and never sees the root one.
-
-A caller that does not pass the secret is unaffected, and `PERSONAL_ACCESS_TOKEN` for
-`npm.pkg.github.com` keeps working beside it. Developers export their own token as
-`PANATES_NPM_TOKEN` for the same `.npmrc` to work locally.
+A package not on its registry yet answers 404, which rman reads as its first release.
 
 ---
 
@@ -168,7 +174,7 @@ A caller that does not pass the secret is unaffected, and `PERSONAL_ACCESS_TOKEN
 | `DOCKERHUB_USERNAME` / `DOCKERHUB_PASS` | Optional | Required if any package targets `docker`, or `stage-repository` is set. |
 | `DOCKERHUB_NAMESPACE` | Optional | Superseded by the `dockerhub-namespace` input, and read only when that is empty. |
 | `GIT_APP_PRIVATE_KEY` | Optional | Private key of the App named by `git-app-client-id`. |
-| `PANATES_NPM_TOKEN` | Optional | Token for `npm.panates.dev` (the `@panates-prv` scope), used by the install, the version step and the publish - see [The company registry](#-the-company-registry-npmpanatesdev). |
+| `NPM_AUTH` | Optional | Tokens for other npm registries, one `registry=token` per line - see [Other registries](#-other-registries-npm_auth). |
 
 ## 📤 Outputs
 
@@ -271,8 +277,8 @@ jobs:
 
 1. **Setup Environment** - checkout (full history **and tags**) + Node + npm auth + `npm ci`, via
    `panates/gh-setup-node@v2`. It also installs the pinned `rman` globally, so `build_script`'s
-   default `rman build` runs the same version every other step does. With `PANATES_NPM_TOKEN`, an
-   auth line for `npm.panates.dev` is then added to the npm user config, for the publish.
+   default `rman build` runs the same version every other step does. `NPM_AUTH`'s tokens go into
+   the npm user config here, for every later step.
 2. **Docker login** - ahead of everything that writes, so bad credentials surface before a version
    has been bumped and pushed. A no-op without `DOCKERHUB_USERNAME`.
 3. **Version** - `rman version --yes --push`, severity auto-detected from commits. Unconditional;
