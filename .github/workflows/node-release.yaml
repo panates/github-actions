@@ -275,8 +275,17 @@ jobs:
       #
       # Ahead of the build on purpose: the published artifact carries whatever version its
       # package.json held when it was built.
+      #
+      # **It reads the registry too, so it needs the token.** The plan asks each package's registry
+      # which versions it already holds, so it never picks a number that is taken. The auth line
+      # added above holds `${PANATES_NPM_TOKEN}`, which npm expands from this step's environment;
+      # without it the lookup went out anonymous, npm.panates.dev answered 403 and rman stopped
+      # (panates/rx-peacox-ui run 46831325703, 2026-12-02). A package not on the registry yet
+      # answers 404, which rman reads as "never published".
       - name: "Version"
         working-directory: ${{ inputs.workspace }}
+        env:
+          PANATES_NPM_TOKEN: ${{ secrets.PANATES_NPM_TOKEN }}
         run: rman version --yes --push --allow-branch main
 
       # **rman writes package.json and does not manage lockfiles, so the release commit leaves

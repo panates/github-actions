@@ -128,8 +128,10 @@ needs three things:
    `panates` org secret of that name, visible to all repositories. Nothing else: there is no login
    step, and no input to set.
 
-The workflow puts the secret into the environment of the install, the lockfile sync and the publish
-as `PANATES_NPM_TOKEN`, which is what the `.npmrc` line expands. For the publish it also appends the
+The workflow puts the secret into the environment of the install, the version step, the lockfile
+sync and the publish as `PANATES_NPM_TOKEN`, which is what the `.npmrc` line expands. The version
+step needs it because rman asks the registry which versions each package already has; a package not
+published there yet answers 404, which rman reads as its first release. For the publish it also appends the
 same line - the reference, never the value - to the npm user config setup-node created: rman runs
 `npm publish` from a package's build directory (`publishConfig.directory`, e.g. `dist`), which has
 a `package.json` of its own, so npm reads `dist/.npmrc` there and never sees the root one.
@@ -166,7 +168,7 @@ A caller that does not pass the secret is unaffected, and `PERSONAL_ACCESS_TOKEN
 | `DOCKERHUB_USERNAME` / `DOCKERHUB_PASS` | Optional | Required if any package targets `docker`, or `stage-repository` is set. |
 | `DOCKERHUB_NAMESPACE` | Optional | Superseded by the `dockerhub-namespace` input, and read only when that is empty. |
 | `GIT_APP_PRIVATE_KEY` | Optional | Private key of the App named by `git-app-client-id`. |
-| `PANATES_NPM_TOKEN` | Optional | Token for `npm.panates.dev` (the `@panates-prv` scope), used by the install and the publish - see [The company registry](#-the-company-registry-npmpanatesdev). |
+| `PANATES_NPM_TOKEN` | Optional | Token for `npm.panates.dev` (the `@panates-prv` scope), used by the install, the version step and the publish - see [The company registry](#-the-company-registry-npmpanatesdev). |
 
 ## 📤 Outputs
 
