@@ -105,6 +105,15 @@ jobs:
           # pull request", which runs them.
           set -uo pipefail
 
+          # **Each API call gets 20 seconds.** `gh api` has no timeout of its own, and a runner that
+          # cannot reach api.github.com waits on the TCP connection for minutes. Measured on
+          # panates/node-repo-presets (run 47349465219): two calls failed with "connection timed
+          # out" and "i/o timeout", the job reached its 5-minute limit and was cancelled, and the
+          # release, which needs this job to succeed, did not run. Eight calls and three pauses
+          # stay under three minutes, and a call that times out falls through to the empty answer
+          # like any other failure.
+          CALL_TIMEOUT=20
+
           # The pull request merged into $BASE that $SHA belongs to, as compact JSON, or `{}`.
           #
           # `--arg`, never string interpolation into the filter: a branch name comes from whoever
@@ -116,8 +125,8 @@ jobs:
           # the branch being built.
           associated() {
             local json
-            json=$(gh api "repos/$REPO/commits/$SHA/pulls" 2>&1) || {
-              echo "::warning::Could not list the pull requests for $SHA. $json" >&2
+            json=$(timeout "$CALL_TIMEOUT" gh api "repos/$REPO/commits/$SHA/pulls" 2>&1) || {
+              echo "::warning::Could not list the pull requests for $SHA. ${json:-No answer in ${CALL_TIMEOUT}s.}" >&2
               echo '{}'
               return
             }
@@ -135,8 +144,8 @@ jobs:
           # commit, or the last rebased commit - the three things a push to $BASE can be.
           merged() {
             local json
-            json=$(gh api "repos/$REPO/pulls?state=closed&base=$BASE&sort=updated&direction=desc&per_page=30" 2>&1) || {
-              echo "::warning::Could not list the pull requests merged into $BASE. $json" >&2
+            json=$(timeout "$CALL_TIMEOUT" gh api "repos/$REPO/pulls?state=closed&base=$BASE&sort=updated&direction=desc&per_page=30" 2>&1) || {
+              echo "::warning::Could not list the pull requests merged into $BASE. ${json:-No answer in ${CALL_TIMEOUT}s.}" >&2
               echo '{}'
               return
             }
