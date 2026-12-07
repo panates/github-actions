@@ -14,8 +14,8 @@ name: Rust Binaries
 # carries the x86_64 SDK), MSVC on Windows. `targets` replaces the table, e.g. for a private
 # repository without arm64 runners.
 #
-# Asked for by panates/postgrejs: a `gateway/` Cargo workspace with two binaries, released in
-# lockstep with its npm packages by rman (`rman:cargo`).
+# Asked for by panates/postgrejs: a `gateway/` Cargo workspace with two binaries, versioned by rman
+# (`rman:cargo`) as a version group of its own, tagged `gateway-v*` beside the npm packages' `v*`.
 #
 # Usage:
 #
@@ -34,7 +34,13 @@ name: Rust Binaries
 #         binaries: postgrejs-gateway postgrejs-agent
 #
 # Each binary of each target is one archive, `<binary>-<tag>-<target>.tar.gz` (`.zip` with an
-# `.exe` on Windows), and one `SHA256SUMS` lists them all.
+# `.exe` on Windows), and one `SHA256SUMS` lists them all. `version` names them after a version
+# instead of the tag, for a tag that carries more than the version (`gateway-v1.0.0`, from a second
+# rman version group, gives `<binary>-1.0.0-<target>`).
+#
+# **`dry-run`** builds every target the same way without a release: no tag is needed and nothing is
+# attached. The archives stay as the run's artifacts, `rust-binaries-<target>`, so a release build
+# that fails on some runner fails here first, on a branch, rather than after the release went out.
 
 on:
   workflow_call:
@@ -55,6 +61,22 @@ on:
         description: "The release to build and attach to. Empty: the `v*` tag on the tip of the branch being built"
         type: string
         default: ""
+      version:
+        description: "What the archives are named after in place of the tag, as in `<binary>-<version>-<target>`. For a tag that is more than a version, such as `gateway-v1.0.0` from a second version group. Empty: the tag"
+        type: string
+        default: ""
+      dry-run:
+        description: "Build every target without a release - no tag needed, nothing attached; the archives stay as this run's artifacts. Builds `tag` when given, otherwise the commit this run is for. For trying the release builds on a branch before a release depends on them"
+        type: boolean
+        default: false
+
+    outputs:
+      tag:
+        description: "The release the archives were attached to. Empty when nothing was released, and in a dry run"
+        value: ${{ jobs.release.outputs.tag }}
+      version:
+        description: "What the archives are named after: `version`, or the tag. Empty when nothing was built"
+        value: ${{ jobs.release.outputs.name }}
 
 permissions:
   contents: write
@@ -69,6 +91,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       tag: ${{ steps.find.outputs.tag }}
+      ref: ${{ steps.find.outputs.ref }}
+      name: ${{ steps.find.outputs.name }}
       targets: ${{ steps.find.outputs.targets }}
     steps:
       - uses: actions/checkout@v7
@@ -81,6 +105,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          SHA: ${{ github.sha }}
           TARGETS: ${{ inputs.targets }}
         run: |
           set -uo pipefail
@@ -97,21 +124,31 @@ jobs:
           # not parse even on a run that builds nothing.
           echo "targets=$(printf '%s' "$TARGETS" | jq -c .)" >> "$GITHUB_OUTPUT"
           tag="$TAG"
+          # `ref` is what the build checks out, `name` what the archives are called after. Both
+          # stay empty when nothing is to be built, which is what the build job is gated on.
+          if [ "$DRY_RUN" = true ]; then
+            ref=${tag:-$SHA}
+            name=${VERSION:-${tag:-${SHA:0:7}}}
+            echo "Dry run: building $ref as $name, attaching nothing, for: $(printf '%s' "$TARGETS" | jq -r 'map(.target) | join(", ")')"
+            { echo "tag="; echo "ref=$ref"; echo "name=$name"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -z "$tag" ]; then
             tag=$(git tag --points-at HEAD --list 'v*' | sort -V | tail -1)
           fi
           if [ -z "$tag" ]; then
             echo "No v* tag on $(git rev-parse --short HEAD) - nothing was released, nothing to build."
-            echo "tag=" >> "$GITHUB_OUTPUT"
+            { echo "tag="; echo "ref="; echo "name="; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! gh release view "$tag" --json tagName >/dev/null 2>&1; then
             echo "::warning::$tag has no GitHub Release, so there is nothing to attach binaries to."
-            echo "tag=" >> "$GITHUB_OUTPUT"
+            { echo "tag="; echo "ref="; echo "name="; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "Building $tag for: $(printf '%s' "$TARGETS" | jq -r 'map(.target) | join(", ")')"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          name=${VERSION:-$tag}
+          echo "Building $tag as $name for: $(printf '%s' "$TARGETS" | jq -r 'map(.target) | join(", ")')"
+          { echo "tag=$tag"; echo "ref=$tag"; echo "name=$name"; } >> "$GITHUB_OUTPUT"
 
   # ***********************************
   # Job: one target
@@ -119,7 +156,7 @@ jobs:
   build:
     name: "Build ${{ matrix.target }}"
     needs: release
-    if: needs.release.outputs.tag != ''
+    if: needs.release.outputs.ref != ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -139,7 +176,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.release.outputs.tag }}
+          ref: ${{ needs.release.outputs.ref }}
 
       - name: "musl toolchain"
         if: contains(matrix.target, '-linux-musl')
@@ -164,7 +201,7 @@ jobs:
       - name: "Package"
         env:
           BINARIES: ${{ inputs.binaries }}
-          TAG: ${{ needs.release.outputs.tag }}
+          NAME: ${{ needs.release.outputs.name }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
@@ -174,9 +211,9 @@ jobs:
           mkdir -p "$out"
           for bin in $BINARIES; do
             if [[ "$TARGET" == *windows* ]]; then
-              (cd "$dir" && 7z a -tzip "$out/$bin-$TAG-$TARGET.zip" "$bin.exe" >/dev/null)
+              (cd "$dir" && 7z a -tzip "$out/$bin-$NAME-$TARGET.zip" "$bin.exe" >/dev/null)
             else
-              tar -C "$dir" -czf "$out/$bin-$TAG-$TARGET.tar.gz" "$bin"
+              tar -C "$dir" -czf "$out/$bin-$NAME-$TARGET.tar.gz" "$bin"
             fi
           done
           ls -l "$out"
@@ -193,7 +230,7 @@ jobs:
   attach:
     name: "Attach to ${{ needs.release.outputs.tag }}"
     needs: [release, build]
-    if: needs.release.outputs.tag != ''
+    if: needs.release.outputs.tag != '' && !inputs.dry-run
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
