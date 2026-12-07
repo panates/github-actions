@@ -29,6 +29,9 @@ on:
       packages:
         description: "rman list --json, compacted - every package with its version and targets"
         value: ${{ jobs.release.outputs.packages }}
+      groups:
+        description: 'JSON object of what "rman version" released, keyed by version group ("default" for the root line) - {"<group>":{"version","tag","tags","packages"}}, "tag" present when the group cut one tag. {} when nothing was versioned. Gate a job with fromJSON(...).<group> and read the tag from .tag'
+        value: ${{ jobs.release.outputs.groups }}
       docker-images:
         description: 'JSON array of the Docker images this run pushed - [{"package","image","version","digest"}], the digest being the pushed index''s, from buildx itself. [] when none were pushed. Deploy by image@digest, never by tag: a tag can move after the build'
         value: ${{ jobs.release.outputs.docker-images }}
@@ -133,6 +136,7 @@ jobs:
       packages: ${{ steps.list.outputs.packages }}
       released: ${{ steps.publish.outputs.count != '0' }}
       docker-images: ${{ steps.publish.outputs.docker-images }}
+      groups: ${{ steps.version.outputs.groups }}
 
     steps:
       # **Inside this workflow, not the caller's**, because a token cannot cross from one job to
@@ -251,9 +255,25 @@ jobs:
       # It reads the registry too - which versions each package already has, so it never picks a
       # taken number - and authenticates through the user config Setup Environment wrote. A
       # package not on its registry yet answers 404, which rman reads as "never published".
+      #
+      # With --json (rman >= 2.48) stdout carries one document saying what was released and
+      # everything else goes to stderr, lifecycle hooks included. Its "groups" - one entry per
+      # version group, keyed by the group's name ("default" for the root line), with the version,
+      # the tag(s) cut and the packages - becomes the `groups` output, so a caller with several
+      # lines in one repository can gate a job on one group and read that group's tag without
+      # `git tag --points-at`. The document is echoed for the log.
       - name: "Version"
+        id: version
         working-directory: ${{ inputs.workspace }}
-        run: rman version --yes --push --allow-branch main
+        run: |
+          status=0
+          json=$(rman version --yes --push --allow-branch main --json) || status=$?
+          echo "$json"
+          # A run that died before printing leaves nothing to parse; no document means no group.
+          groups=$(echo "$json" | jq -c '.groups // {}' 2>/dev/null) || groups=""
+          [ -n "$groups" ] || groups='{}'
+          echo "groups=$groups" >> "$GITHUB_OUTPUT"
+          exit "$status"
 
       # **rman writes package.json and does not manage lockfiles, so the release commit leaves
       # package-lock.json holding the previous version.** rman is ecosystem-agnostic and a lockfile

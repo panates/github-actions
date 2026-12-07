@@ -182,7 +182,34 @@ A package not on its registry yet answers 404, which rman reads as its first rel
 | --- | --- |
 | `released` | `"true"` when the run published at least one package. |
 | `packages` | `rman list --json`, compacted. |
+| `groups` | What `rman version` tagged in this run, as JSON keyed by version group (`default` for the root line): `{"<group>":{"version","tag","tags","packages"}}`, `tag` present when the group cut one tag. `{}` when nothing was versioned. Needs rman >= 2.48. |
 | `docker-images` | The Docker images this run pushed, as JSON: `[{"package","image","version","digest"}]`, `[]` when none. The digest is the pushed index's, taken from buildx in the same run. |
+
+**One repository, several release lines.** With rman's `githubRelease.perGroup`, each version group
+gets its own tag and GitHub Release, and `groups` says which of them this run cut. A job that ships
+only one line gates on that group and reads its tag from the same output:
+
+```yaml
+gateway:
+  needs: release
+  if: ${{ fromJSON(needs.release.outputs.groups || '{}').gateway != null }}
+  uses: panates/github-actions/.github/workflows/rust-binaries.yaml@v3
+  permissions:
+    contents: write
+  with:
+    workspace: gateway
+    binaries: postgrejs-gateway
+    tag: ${{ fromJSON(needs.release.outputs.groups || '{}').gateway.tag }}
+```
+
+The root line is `fromJSON(needs.release.outputs.groups || '{}').default.tag`. A group that did
+not move this run is not in the object. `|| '{}'` is there because `fromJSON('')` fails the job,
+and the output arrives empty when GitHub drops it for holding a secret's value - see below.
+
+**`groups` is what this run's `rman version` tagged, not everything this run published.** When
+`version` has nothing to do but `publish` still does - a re-run after a publish failed once the tag
+was pushed, or a version bumped by hand and merged in - `released` is `"true"` and `groups` is
+`{}`, so a job gated on a group does not run. Run that job by hand for the existing tag then.
 
 **Pass the namespace as `dockerhub-namespace`, not as a secret.** GitHub refuses to hand a caller a
 job output containing any secret's value - the runner logs *"Skip output 'docker-images' since it
