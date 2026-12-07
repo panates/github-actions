@@ -218,10 +218,13 @@ jobs:
           done
           ls -l "$out"
 
+      # The folder starts with a dot, to stay out of the caller's way, and upload-artifact leaves
+      # hidden files out unless told otherwise: without this every build found nothing to upload.
       - uses: actions/upload-artifact@v7
         with:
           name: rust-binaries-${{ matrix.target }}
           path: .rust-binaries/*
+          include-hidden-files: true
           if-no-files-found: error
 
   # ***********************************
