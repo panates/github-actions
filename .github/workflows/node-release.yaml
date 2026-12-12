@@ -125,6 +125,9 @@ jobs:
   release:
     name: "Release"
     runs-on: ubuntu-latest
+    # The longest measured release took 5.5 minutes (opra, 2026-12). A caller job with `uses:`
+    # cannot set a timeout of its own, so without this a hung step ran for GitHub's 6 hours.
+    timeout-minutes: 30
     env:
       # Floating major - picks up every 2.x fix/feature automatically (trusting semver's own
       # major-version breaking-change boundary), without needing a coordinated github-actions
@@ -527,6 +530,7 @@ jobs:
     name: Stage Deploy
     needs: release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout manifest repository
         uses: actions/checkout@v7

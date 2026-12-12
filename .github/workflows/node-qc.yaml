@@ -59,6 +59,8 @@ jobs:
   qc:
     name: Quality Check
     runs-on: ubuntu-latest
+    # The longest measured run took 1.6 minutes (postgrejs-kysely, 2026-12).
+    timeout-minutes: 15
     env:
       # Floating major, not a workflow input - see node-release.yaml's own RMAN_VERSION.
       RMAN_VERSION: "2"

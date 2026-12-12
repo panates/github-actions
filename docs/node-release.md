@@ -380,6 +380,9 @@ and that name is the one thing that must never be published. What is due to publ
 
 ## 📄 Notes
 
+- **Time limits:** the Release job stops after 30 minutes and Stage Deploy after 10. The longest
+  release measured took 5.5 minutes. A caller job with `uses:` cannot set its own timeout, so
+  without these a hung step ran for GitHub's default of 6 hours.
 - A push with nothing left to release - no new commits *and* every target already holding the
   current version - is a no-op: nothing is built, published, or released.
 - **GitHub Releases come from `rman github-release`**, and need no configuration or opt-in of any

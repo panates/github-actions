@@ -89,6 +89,8 @@ Three behaviours changed, and each was a defect rather than a preference:
 
 ## 📄 Notes
 
+- **Time limit:** the Quality Check job stops after 15 minutes; the longest run measured took
+  1.6 minutes. A caller job with `uses:` cannot set its own timeout.
 - The `qc_script` should be defined in your `package.json` (or be a direct `rman run ...` call) and
   can include linters, formatters, or test runners.
 - Caching is npm's download cache (`~/.npm`), keyed by the lockfile — not `node_modules`, which is
