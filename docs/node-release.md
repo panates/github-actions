@@ -164,6 +164,7 @@ A package not on its registry yet answers 404, which rman reads as its first rel
 | `dockerhub-namespace` | string | `""` | Docker Hub namespace for a bare (no `/`) `publish.docker.image` and for `stage-repository`. **An input, not a secret**: a secret's value is masked wherever it appears, and GitHub drops a job output holding one - `docker-images` would arrive empty. The `DOCKERHUB_NAMESPACE` secret is still read when this is empty. |
 | `docker-gha-cache` | boolean | `false` | Makes buildx's GitHub Actions cache reachable for `rman publish`, so a package's `.rmanrc "publish.docker.cache"` can say `type=gha`. Opt-in because the step behind it hands the job's runtime token to every step after it (the build script runs before it and never sees it). |
 | `git-app-client-id` | string | `""` | Client ID of a GitHub App whose token makes the release's git pushes - see [Pushing to a protected default branch](#-pushing-to-a-protected-default-branch). Needs `GIT_APP_PRIVATE_KEY`. |
+| `timeout-minutes` | number | `30` | Minutes the Release job may run before GitHub cancels it. **At most 60**: a larger value is cut to 60, the company limit for one job. A caller job with `uses:` cannot set a timeout of its own, so raise it here. |
 
 ## 🔐 Secrets
 
@@ -380,9 +381,9 @@ and that name is the one thing that must never be published. What is due to publ
 
 ## 📄 Notes
 
-- **Time limits:** the Release job stops after 30 minutes and Stage Deploy after 10. The longest
-  release measured took 5.5 minutes. A caller job with `uses:` cannot set its own timeout, so
-  without these a hung step ran for GitHub's default of 6 hours.
+- **Time limits:** the Release job stops after `timeout-minutes` (30 by default, 60 at most) and
+  Stage Deploy after 10. The longest release measured took 5.5 minutes. A caller job with `uses:`
+  cannot set its own timeout, so without these a hung step ran for GitHub's default of 6 hours.
 - A push with nothing left to release - no new commits *and* every target already holding the
   current version - is a no-op: nothing is built, published, or released.
 - **GitHub Releases come from `rman github-release`**, and need no configuration or opt-in of any

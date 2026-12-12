@@ -42,6 +42,10 @@ on:
         description: 'Cache the package manager''s download cache (npm''s, or pnpm''s store), keyed by the lockfile. Set to "false" in a repository that commits no lockfile at all: setup-node has nothing to hash and fails outright with "Dependencies lock file is not found" before anything installs - which also needs install "install" or "false", since `npm ci` requires a lockfile too'
         type: string
         default: "true"
+      timeout-minutes:
+        description: "Minutes the Quality Check job may run before GitHub cancels it, at most 60 (a larger value is cut to 60). A caller job with 'uses:' cannot set a timeout of its own - the longest run measured took 1.6 minutes"
+        type: number
+        default: 15
     secrets:
       PERSONAL_ACCESS_TOKEN:
         description: "Github personal access token - needed only for npm.pkg.github.com"
@@ -59,8 +63,9 @@ jobs:
   qc:
     name: Quality Check
     runs-on: ubuntu-latest
-    # The longest measured run took 1.6 minutes (postgrejs-kysely, 2026-12).
-    timeout-minutes: 15
+    # The longest measured run took 1.6 minutes (postgrejs-kysely, 2026-12). The input is cut to
+    # 60, the company's limit for one job.
+    timeout-minutes: ${{ inputs.timeout-minutes > 60 && 60 || inputs.timeout-minutes }}
     env:
       # Floating major, not a workflow input - see node-release.yaml's own RMAN_VERSION.
       RMAN_VERSION: "2"

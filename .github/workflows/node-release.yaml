@@ -94,6 +94,10 @@ on:
         description: "Client ID of a GitHub App whose installation token makes the release's git pushes - the checkout, 'version --push' and its tags, the lockfile sync and the merge back into 'sync-branch'. For a default branch whose ruleset requires pull requests and lets only that App bypass it. Needs GIT_APP_PRIVATE_KEY too; empty (the default) keeps the job's own GITHUB_TOKEN. Those pushes then start workflow runs, which GITHUB_TOKEN pushes do not - see docs/node-release.md"
         type: string
         default: ""
+      timeout-minutes:
+        description: "Minutes the Release job may run before GitHub cancels it, at most 60 (a larger value is cut to 60). A caller job with 'uses:' cannot set a timeout of its own, so this is the only place to raise it - the longest release measured took 5.5 minutes"
+        type: number
+        default: 30
     secrets:
       PERSONAL_ACCESS_TOKEN:
         description: "Github personal access token. Needed for npm.pkg.github.com, and for 'stage-repository' (a different repository, which the job's own GITHUB_TOKEN cannot reach). Not used for git here - the checkout and 'version --push' use the job's GITHUB_TOKEN, or the App token of 'git-app-client-id'"
@@ -126,8 +130,9 @@ jobs:
     name: "Release"
     runs-on: ubuntu-latest
     # The longest measured release took 5.5 minutes (opra, 2026-12). A caller job with `uses:`
-    # cannot set a timeout of its own, so without this a hung step ran for GitHub's 6 hours.
-    timeout-minutes: 30
+    # cannot set a timeout of its own, so without this a hung step ran for GitHub's 6 hours. The
+    # input is cut to 60, the company's limit for one job.
+    timeout-minutes: ${{ inputs.timeout-minutes > 60 && 60 || inputs.timeout-minutes }}
     env:
       # Floating major - picks up every 2.x fix/feature automatically (trusting semver's own
       # major-version breaking-change boundary), without needing a coordinated github-actions

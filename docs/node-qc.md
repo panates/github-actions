@@ -43,6 +43,7 @@ jobs:
 | `github-registries` | string | - | Scopes to route to npm.pkg.github.com, or `"auto"` - needed only to install a dependency hosted there. |
 | `package-manager` | string | `""` | `"npm"` or `"pnpm"`. Empty detects it from the committed lockfile. A pnpm repository usually sets `qc_script` too - its default, `npm run qc`, runs npm. |
 | `cache` | string | `"true"` | Caches the package manager's download cache (`~/.npm`, or pnpm's store), keyed by the lockfile. **Set `"false"` in a repository that commits no lockfile**: `setup-node` has nothing to hash and fails with `Dependencies lock file is not found` before anything installs. Such a repository also needs `install: "install"` or `"false"`. |
+| `timeout-minutes` | number | `15` | Minutes the job may run before GitHub cancels it. **At most 60**: a larger value is cut to 60. A caller job with `uses:` cannot set a timeout of its own. |
 
 ## 🔐 Secrets
 
@@ -89,8 +90,8 @@ Three behaviours changed, and each was a defect rather than a preference:
 
 ## 📄 Notes
 
-- **Time limit:** the Quality Check job stops after 15 minutes; the longest run measured took
-  1.6 minutes. A caller job with `uses:` cannot set its own timeout.
+- **Time limit:** the Quality Check job stops after `timeout-minutes` (15 by default, 60 at most);
+  the longest run measured took 1.6 minutes. A caller job with `uses:` cannot set its own timeout.
 - The `qc_script` should be defined in your `package.json` (or be a direct `rman run ...` call) and
   can include linters, formatters, or test runners.
 - Caching is npm's download cache (`~/.npm`), keyed by the lockfile — not `node_modules`, which is
